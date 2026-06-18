@@ -1,0 +1,1 @@
+const fetch = require('node-fetch'); // wait, node-fetch might not be installed, let's use standard http/https or dynamic import if needed. But wait, we can just use the standard `http` module in Node.js to make requests so we don't depend on npm packages!
