@@ -1,6 +1,5 @@
 const express = require('express');
 const cors = require('cors');
-const fs = require('fs');
 const path = require('path');
 const bcrypt = require('bcryptjs');
 const mongoose = require('mongoose');
@@ -8,7 +7,6 @@ const nodemailer = require('nodemailer');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const DB_PATH = path.join(__dirname, 'database.json');
 
 // Middleware
 app.use(cors());
@@ -55,10 +53,6 @@ const defaultProducts = [
   }
 ];
 
-// Global storage mode and cache database instance
-let isMongoDB = false;
-let dbInMemory = null;
-
 // Mongoose MongoDB Schemas & Models
 const UserSchema = new mongoose.Schema({
   username: { type: String, required: true, unique: true, lowercase: true },
@@ -92,98 +86,38 @@ const User = mongoose.model('User', UserSchema);
 const Product = mongoose.model('Product', ProductSchema);
 const Order = mongoose.model('Order', OrderSchema);
 
-// Initialise Database (loads from MongoDB or falls back to local database.json)
+// Initialise Database (loads from MongoDB or terminates if connection fails)
 async function initDatabase() {
   const mongodbURI = process.env.MONGODB_URI;
-  if (mongodbURI) {
-    try {
-      console.log('Attempting connection to MongoDB...');
-      await mongoose.connect(mongodbURI);
-      isMongoDB = true;
-      console.log('Connected to MongoDB successfully!');
-
-      // Seed default admin user if database is empty
-      const userCount = await User.countDocuments();
-      if (userCount === 0) {
-        const salt = bcrypt.genSaltSync(10);
-        const passwordHash = bcrypt.hashSync('rajaaqua123', salt);
-        await User.create({ username: 'admin', passwordHash });
-        console.log('MongoDB: Default admin credentials seeded.');
-      }
-
-      // Seed default products if database is empty
-      const productCount = await Product.countDocuments();
-      if (productCount === 0) {
-        await Product.insertMany(defaultProducts);
-        console.log('MongoDB: Default products catalog seeded.');
-      }
-      return;
-    } catch (err) {
-      console.error('Failed to connect to MongoDB, falling back to local file:', err.message);
-    }
+  if (!mongodbURI) {
+    console.error('FATAL ERROR: MONGODB_URI environment variable is not defined.');
+    console.error('The server cannot start without a valid database connection.');
+    process.exit(1);
   }
 
-  // Local JSON file fallback initialization
-  console.log('Initializing local database fallback (JSON mode)...');
-  if (!fs.existsSync(DB_PATH)) {
-    const salt = bcrypt.genSaltSync(10);
-    const passwordHash = bcrypt.hashSync('rajaaqua123', salt);
-    dbInMemory = {
-      users: [{ username: 'admin', passwordHash }],
-      products: defaultProducts,
-      orders: []
-    };
-    try {
-      fs.writeFileSync(DB_PATH, JSON.stringify(dbInMemory, null, 2), 'utf8');
-    } catch (e) {
-      console.error('Local database initialization failed:', e.message);
-    }
-  } else {
-    try {
-      const data = fs.readFileSync(DB_PATH, 'utf8');
-      dbInMemory = JSON.parse(data);
-    } catch (err) {
-      console.error('Database read error, recreating:', err.message);
+  try {
+    console.log('Connecting to MongoDB...');
+    await mongoose.connect(mongodbURI);
+    console.log('Connected to MongoDB successfully!');
+
+    // Seed default admin user if database is empty
+    const userCount = await User.countDocuments();
+    if (userCount === 0) {
       const salt = bcrypt.genSaltSync(10);
       const passwordHash = bcrypt.hashSync('rajaaqua123', salt);
-      dbInMemory = {
-        users: [{ username: 'admin', passwordHash }],
-        products: defaultProducts,
-        orders: []
-      };
-      try {
-        fs.writeFileSync(DB_PATH, JSON.stringify(dbInMemory, null, 2), 'utf8');
-      } catch (e) {
-        console.error('Local database overwrite failed:', e.message);
-      }
+      await User.create({ username: 'admin', passwordHash });
+      console.log('MongoDB: Default admin credentials seeded.');
     }
-  }
-}
 
-function getDatabase() {
-  if (!dbInMemory) {
-    try {
-      if (fs.existsSync(DB_PATH)) {
-        const data = fs.readFileSync(DB_PATH, 'utf8');
-        dbInMemory = JSON.parse(data);
-      }
-    } catch (e) {
-      console.error('getDatabase fallback read failed:', e.message);
+    // Seed default products if database is empty
+    const productCount = await Product.countDocuments();
+    if (productCount === 0) {
+      await Product.insertMany(defaultProducts);
+      console.log('MongoDB: Default products catalog seeded.');
     }
-    if (!dbInMemory) {
-      dbInMemory = { users: [], products: defaultProducts, orders: [] };
-    }
-  }
-  return dbInMemory;
-}
-
-function saveDatabase(db) {
-  if (isMongoDB) return; // Mongoose auto-persists to the cloud
-  dbInMemory = db;
-  try {
-    fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf8');
   } catch (err) {
-    console.error('Database write error:', err.message);
+    console.error('FATAL ERROR: Failed to connect to MongoDB:', err.message);
+    process.exit(1);
   }
 }
 
@@ -220,16 +154,6 @@ async function sendOrderNotifications(order) {
   console.log('--- Order Notification Triggered ---');
   console.log(`[Notification] Recipient Email: ${emailRecipient}`);
   console.log(`[Notification] Recipient Phone Numbers: 9791454214, 6385548048`);
-  console.log(`[Order Details]:`, {
-    orderId: order.orderId,
-    customerName: order.customerName,
-    phone: order.phone,
-    address: order.address,
-    productName: order.productName,
-    price: order.price,
-    paymentMethod: order.paymentMethod,
-    orderDate: order.orderDate
-  });
 
   const mailOptions = {
     from: `"Raja Aqua Alerts" <${process.env.SMTP_USER || 'no-reply@rajaaqua.com'}>`,
@@ -328,13 +252,7 @@ app.post(['/login', '/api/login'], async (req, res) => {
   }
 
   try {
-    let user = null;
-    if (isMongoDB) {
-      user = await User.findOne({ username: username.toLowerCase() });
-    } else {
-      const db = getDatabase();
-      user = db.users.find(u => u.username === username.toLowerCase());
-    }
+    const user = await User.findOne({ username: username.toLowerCase() });
 
     if (user && bcrypt.compareSync(password, user.passwordHash)) {
       ADMIN_TOKENS.add(TEMP_TOKEN);
@@ -351,13 +269,8 @@ app.post(['/login', '/api/login'], async (req, res) => {
 // Get all products (supports /products and /api/products)
 app.get(['/products', '/api/products'], async (req, res) => {
   try {
-    if (isMongoDB) {
-      const products = await Product.find().sort({ id: 1 });
-      return res.json(products);
-    } else {
-      const db = getDatabase();
-      return res.json(db.products);
-    }
+    const products = await Product.find().sort({ id: 1 });
+    return res.json(products);
   } catch (err) {
     console.error('Get products error:', err);
     return res.status(500).json({ error: 'Internal server error.' });
@@ -372,7 +285,11 @@ app.post(['/products', '/api/products'], requireAdmin, async (req, res) => {
   }
 
   try {
+    const lastProduct = await Product.findOne().sort({ id: -1 });
+    const newId = lastProduct ? lastProduct.id + 1 : 1;
+
     const productData = {
+      id: newId,
       name,
       price: parseInt(price),
       capacity,
@@ -381,22 +298,8 @@ app.post(['/products', '/api/products'], requireAdmin, async (req, res) => {
       features: Array.isArray(features) ? features : ['Premium Filter Tech']
     };
 
-    if (isMongoDB) {
-      const lastProduct = await Product.findOne().sort({ id: -1 });
-      const newId = lastProduct ? lastProduct.id + 1 : 1;
-      productData.id = newId;
-
-      const newProduct = await Product.create(productData);
-      return res.status(201).json({ success: true, product: newProduct });
-    } else {
-      const db = getDatabase();
-      const newId = db.products.length > 0 ? Math.max(...db.products.map(p => p.id)) + 1 : 1;
-      productData.id = newId;
-
-      db.products.push(productData);
-      saveDatabase(db);
-      return res.status(201).json({ success: true, product: productData });
-    }
+    const newProduct = await Product.create(productData);
+    return res.status(201).json({ success: true, product: newProduct });
   } catch (err) {
     console.error('Add product error:', err);
     return res.status(500).json({ error: 'Internal server error.' });
@@ -409,42 +312,20 @@ app.put(['/products/:id', '/api/products/:id'], requireAdmin, async (req, res) =
   const { name, price, capacity, tech, image, features } = req.body;
 
   try {
-    if (isMongoDB) {
-      const product = await Product.findOne({ id: productId });
-      if (!product) {
-        return res.status(404).json({ error: 'Product not found.' });
-      }
-
-      if (name) product.name = name;
-      if (price) product.price = parseInt(price);
-      if (capacity) product.capacity = capacity;
-      if (tech) product.tech = tech;
-      if (image) product.image = image;
-      if (features) product.features = Array.isArray(features) ? features : product.features;
-
-      await product.save();
-      return res.json({ success: true, product });
-    } else {
-      const db = getDatabase();
-      const index = db.products.findIndex(p => p.id === productId);
-
-      if (index === -1) {
-        return res.status(404).json({ error: 'Product not found.' });
-      }
-
-      db.products[index] = {
-        ...db.products[index],
-        name: name || db.products[index].name,
-        price: price ? parseInt(price) : db.products[index].price,
-        capacity: capacity || db.products[index].capacity,
-        tech: tech || db.products[index].tech,
-        image: image || db.products[index].image,
-        features: Array.isArray(features) ? features : db.products[index].features
-      };
-
-      saveDatabase(db);
-      return res.json({ success: true, product: db.products[index] });
+    const product = await Product.findOne({ id: productId });
+    if (!product) {
+      return res.status(404).json({ error: 'Product not found.' });
     }
+
+    if (name) product.name = name;
+    if (price) product.price = parseInt(price);
+    if (capacity) product.capacity = capacity;
+    if (tech) product.tech = tech;
+    if (image) product.image = image;
+    if (features) product.features = Array.isArray(features) ? features : product.features;
+
+    await product.save();
+    return res.json({ success: true, product });
   } catch (err) {
     console.error('Edit product error:', err);
     return res.status(500).json({ error: 'Internal server error.' });
@@ -456,24 +337,11 @@ app.delete(['/products/:id', '/api/products/:id'], requireAdmin, async (req, res
   const productId = parseInt(req.params.id);
 
   try {
-    if (isMongoDB) {
-      const result = await Product.deleteOne({ id: productId });
-      if (result.deletedCount === 0) {
-        return res.status(404).json({ error: 'Product not found.' });
-      }
-      return res.json({ success: true, message: 'Product deleted successfully.' });
-    } else {
-      const db = getDatabase();
-      const initialLength = db.products.length;
-      db.products = db.products.filter(p => p.id !== productId);
-
-      if (db.products.length === initialLength) {
-        return res.status(404).json({ error: 'Product not found.' });
-      }
-
-      saveDatabase(db);
-      return res.json({ success: true, message: 'Product deleted successfully.' });
+    const result = await Product.deleteOne({ id: productId });
+    if (result.deletedCount === 0) {
+      return res.status(404).json({ error: 'Product not found.' });
     }
+    return res.json({ success: true, message: 'Product deleted successfully.' });
   } catch (err) {
     console.error('Delete product error:', err);
     return res.status(500).json({ error: 'Internal server error.' });
@@ -483,17 +351,10 @@ app.delete(['/products/:id', '/api/products/:id'], requireAdmin, async (req, res
 // Reset products catalog (Admin only) (supports /reset-catalog and /api/reset-catalog)
 app.post(['/reset-catalog', '/api/reset-catalog'], requireAdmin, async (req, res) => {
   try {
-    if (isMongoDB) {
-      await Product.deleteMany({});
-      await Product.insertMany(defaultProducts);
-      const products = await Product.find().sort({ id: 1 });
-      return res.json({ success: true, products });
-    } else {
-      const db = getDatabase();
-      db.products = [...defaultProducts];
-      saveDatabase(db);
-      return res.json({ success: true, products: db.products });
-    }
+    await Product.deleteMany({});
+    await Product.insertMany(defaultProducts);
+    const products = await Product.find().sort({ id: 1 });
+    return res.json({ success: true, products });
   } catch (err) {
     console.error('Reset catalog error:', err);
     return res.status(500).json({ error: 'Internal server error.' });
@@ -508,14 +369,7 @@ app.post(['/orders', '/api/orders'], async (req, res) => {
   }
 
   try {
-    let product = null;
-    if (isMongoDB) {
-      product = await Product.findOne({ id: parseInt(productId) });
-    } else {
-      const db = getDatabase();
-      product = db.products.find(p => p.id === parseInt(productId));
-    }
-
+    const product = await Product.findOne({ id: parseInt(productId) });
     if (!product) {
       return res.status(404).json({ error: 'Selected product model does not exist.' });
     }
@@ -534,17 +388,9 @@ app.post(['/orders', '/api/orders'], async (req, res) => {
       status: 'Pending'
     };
 
-    if (isMongoDB) {
-      const newOrder = await Order.create(orderData);
-      sendOrderNotifications(newOrder).catch(err => console.error('Notification dispatch error:', err));
-      return res.status(201).json({ success: true, orderId, order: newOrder });
-    } else {
-      const db = getDatabase();
-      db.orders.push(orderData);
-      saveDatabase(db);
-      sendOrderNotifications(orderData).catch(err => console.error('Notification dispatch error:', err));
-      return res.status(201).json({ success: true, orderId, order: orderData });
-    }
+    const newOrder = await Order.create(orderData);
+    sendOrderNotifications(newOrder).catch(err => console.error('Notification dispatch error:', err));
+    return res.status(201).json({ success: true, orderId, order: newOrder });
   } catch (err) {
     console.error('Place order error:', err);
     return res.status(500).json({ error: 'Internal server error.' });
@@ -554,13 +400,8 @@ app.post(['/orders', '/api/orders'], async (req, res) => {
 // Get all customer orders (Admin only) (supports /orders and /api/orders)
 app.get(['/orders', '/api/orders'], requireAdmin, async (req, res) => {
   try {
-    if (isMongoDB) {
-      const orders = await Order.find().sort({ orderDate: -1 });
-      return res.json(orders);
-    } else {
-      const db = getDatabase();
-      return res.json(db.orders || []);
-    }
+    const orders = await Order.find().sort({ orderDate: -1 });
+    return res.json(orders);
   } catch (err) {
     console.error('Get orders error:', err);
     return res.status(500).json({ error: 'Internal server error.' });
@@ -575,24 +416,13 @@ app.put(['/orders/:id/status', '/api/orders/:id/status'], requireAdmin, async (r
   }
 
   try {
-    if (isMongoDB) {
-      const order = await Order.findOne({ orderId: req.params.id });
-      if (!order) {
-        return res.status(404).json({ error: 'Order not found.' });
-      }
-      order.status = status;
-      await order.save();
-      return res.json({ success: true, order });
-    } else {
-      const db = getDatabase();
-      const order = db.orders.find(o => o.orderId === req.params.id);
-      if (!order) {
-        return res.status(404).json({ error: 'Order not found.' });
-      }
-      order.status = status;
-      saveDatabase(db);
-      return res.json({ success: true, order });
+    const order = await Order.findOne({ orderId: req.params.id });
+    if (!order) {
+      return res.status(404).json({ error: 'Order not found.' });
     }
+    order.status = status;
+    await order.save();
+    return res.json({ success: true, order });
   } catch (err) {
     console.error('Update order status error:', err);
     return res.status(500).json({ error: 'Internal server error.' });
@@ -604,20 +434,16 @@ app.get(['/diagnostic', '/api/diagnostic'], async (req, res) => {
   const mongodbURI = process.env.MONGODB_URI;
   const diag = {
     mongodbConfigured: !!mongodbURI,
-    mongodbConnected: isMongoDB,
-    storageMode: isMongoDB ? 'MongoDB Cloud' : 'Local JSON Fallback',
+    mongodbConnected: mongoose.connection.readyState === 1,
+    storageMode: 'MongoDB Only',
     ordersCount: 0,
     productsCount: 0
   };
 
   try {
-    if (isMongoDB) {
+    if (mongoose.connection.readyState === 1) {
       diag.ordersCount = await Order.countDocuments();
       diag.productsCount = await Product.countDocuments();
-    } else {
-      const db = getDatabase();
-      diag.ordersCount = (db.orders || []).length;
-      diag.productsCount = (db.products || []).length;
     }
   } catch (err) {
     diag.error = err.message;
@@ -638,12 +464,10 @@ app.use((req, res) => {
 initDatabase()
   .then(() => {
     app.listen(PORT, () => {
-      console.log(`Raja Aqua Full-Stack Server running on port ${PORT} in ${isMongoDB ? 'MongoDB' : 'JSON'} mode.`);
+      console.log(`Raja Aqua Full-Stack Server running on port ${PORT} in MongoDB-only mode.`);
     });
   })
   .catch(err => {
     console.error('Fatal database initialization error:', err.message);
-    app.listen(PORT, () => {
-      console.log(`Raja Aqua Full-Stack Server running on port ${PORT} (local fallback JSON mode)`);
-    });
+    process.exit(1);
   });
